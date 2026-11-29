@@ -72,4 +72,56 @@ describe('movie HLS at the Worker', () => {
     expect(await response.json()).toEqual({ available: false });
     expect(cache.put).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['/movie/557', 'filxer', '?type=movie&tmdbId=557'],
+    ['/tv/1396/1/1', 'catflix', '?type=tv&tmdbId=1396&season=1&episode=1'],
+  ])('resolves and serves only HLS for Reya %s', async (path, server, query) => {
+    const entries = new Map();
+    const cache = {
+      match: vi.fn(async key => entries.get(key)?.clone()),
+      put: vi.fn(async (key, value) => entries.set(key, value)),
+    };
+    vi.stubGlobal('caches', { default: cache });
+    const wrapped = new Uint8Array(640);
+    wrapped.set([137, 80, 78, 71, 13, 10, 26, 10]);
+    wrapped.set([0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130], 58);
+    for (const start of [70, 258, 446, 634]) wrapped[start] = 0x47;
+    wrapped[639] = 123;
+    const media = () => new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(wrapped.subarray(0, 60));
+        controller.enqueue(wrapped.subarray(60, 509));
+        controller.enqueue(wrapped.subarray(509));
+        controller.close();
+      },
+    }), { headers: { 'Content-Type': 'image/png', 'Content-Length': String(wrapped.length) } });
+    const playlist = () => new Response('#EXTM3U\n#EXTINF:10,\nsegment.png\n');
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json({ streams: [
+        { server, type: 'mp4', url: 'https://cdn.example/video.mp4' },
+        { server, type: 'hls', url: 'https://cdn.example/show.m3u8', headers: { Referer: 'https://ref.example/' } },
+      ] }))
+      .mockResolvedValueOnce(playlist())
+      .mockResolvedValueOnce(media())
+      .mockResolvedValueOnce(playlist())
+      .mockResolvedValueOnce(media());
+    vi.stubGlobal('fetch', fetchMock);
+
+    const entry = 'https://worker.example/?embed=' + encodeURIComponent('https://vidnst.reyamika.eu.cc' + path);
+    const ctx = { waitUntil: vi.fn() };
+    const probe = await worker.fetch(new Request(entry + '&probe=1'), {}, ctx);
+    expect(await probe.json()).toEqual({ available: true });
+    expect(fetchMock.mock.calls[0][0]).toBe('https://vidnst.reyamika.eu.cc/api/stream' + query);
+    expect(fetchMock.mock.calls[2][1].headers.Referer).toBe('https://ref.example/');
+
+    const manifest = await worker.fetch(new Request(entry), {}, ctx);
+    expect(manifest.status).toBe(200);
+    const segmentUrl = (await manifest.text()).split('\n').find(line => line.startsWith('https://'));
+    expect(new URL(segmentUrl).searchParams.get('reya')).toBe('1');
+    const response = await worker.fetch(new Request(segmentUrl), {}, ctx);
+    expect(response.headers.get('Content-Type')).toBe('video/mp2t');
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(wrapped.subarray(70));
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+  });
 });

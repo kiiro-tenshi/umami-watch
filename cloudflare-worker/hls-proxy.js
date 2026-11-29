@@ -13,7 +13,9 @@ export function srtToVtt(input) {
   return 'WEBVTT\n\n' + cues.join('\n\n') + '\n';
 }
 
-const SUPPORTED_EMBED_HOSTS = new Set(['vivibebe.site', 'otakuhg.site', 'otakuvid.online', 'player.vidzee.wtf']);
+const REYA_HOST = 'vidnst.reyamika.eu.cc';
+const REYA_TIMEOUT_MS = 42_000;
+const SUPPORTED_EMBED_HOSTS = new Set(['vivibebe.site', 'otakuhg.site', 'otakuvid.online', 'player.vidzee.wtf', REYA_HOST]);
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36';
 const PROBE_TIMEOUT_MS = 8_000;
 const AVAILABLE_CACHE_SECONDS = 60;
@@ -205,6 +207,39 @@ async function resolveMovieEmbed(parsed, signal) {
   return { hlsUrl: playlist.href, referer };
 }
 
+async function resolveReyaEmbed(parsed, signal) {
+  const match = parsed.pathname.match(/^\/(movie|tv)\/([1-9]\d*)(?:\/(\d+)\/([1-9]\d*))?$/);
+  if (!match || (match[1] === 'tv') !== Boolean(match[3])) throw new Error('Invalid Reya title URL');
+  const [, type, tmdbId, season, episode] = match;
+  const endpoint = new URL('/api/stream', parsed.origin);
+  endpoint.search = new URLSearchParams({ type, tmdbId, ...(type === 'tv' ? { season, episode } : {}) }).toString();
+  const response = await fetch(endpoint.href, {
+    signal, headers: upstreamHeaders(parsed.origin + '/', { Accept: 'application/json' }),
+  });
+  if (!response.ok) throw new Error('Reya returned ' + response.status);
+  const { streams } = await response.json();
+  const preferred = type === 'movie' ? ['filxer', 'catflix'] : ['catflix', 'filxer'];
+  const candidates = Array.isArray(streams) ? streams : [];
+  for (const server of preferred) {
+    for (const stream of candidates) {
+      if (![stream?.server, stream?.name, stream?.provider].includes(server)) continue;
+      if (stream.type && String(stream.type).toLowerCase() !== 'hls') continue;
+      try {
+        const hls = new URL(stream.url);
+        if (hls.protocol !== 'https:' || hls.username || hls.password || !/\.m3u8$/i.test(hls.pathname)) continue;
+        const headers = Object.fromEntries(Object.entries(stream.headers || {}).map(([key, value]) => [key.toLowerCase(), value]));
+        const ref = new URL(headers.referer || parsed.origin + '/');
+        if (ref.protocol !== 'https:' || ref.username || ref.password || (headers.origin && headers.origin !== ref.origin)) continue;
+        if (await probeHls(hls.href, ref.href, signal, true)) return { hlsUrl: hls.href, referer: ref.href };
+      } catch {
+        if (signal.aborted) break;
+      }
+    }
+    if (signal.aborted) break;
+  }
+  throw new Error('No working Reya HLS stream for this title');
+}
+
 async function resolveEmbed(embedUrl, pageReferer, signal) {
   signal ||= AbortSignal.timeout(12_000);
   const parsed = new URL(embedUrl);
@@ -213,6 +248,7 @@ async function resolveEmbed(embedUrl, pageReferer, signal) {
   }
 
   if (parsed.hostname === 'player.vidzee.wtf') return resolveMovieEmbed(parsed, signal);
+  if (parsed.hostname === REYA_HOST && parsed.origin === 'https://' + REYA_HOST) return resolveReyaEmbed(parsed, signal);
 
   const response = await fetch(parsed.href, {
     signal,
@@ -224,7 +260,7 @@ async function resolveEmbed(embedUrl, pageReferer, signal) {
   });
   if (!response.ok) throw new Error('Embed returned ' + response.status);
 
-  const hlsUrl = extractHlsFromEmbedHtml(await response.text(), parsed.href);
+  const hlsUrl = extractHlsFromEmbedHtml(await response.text(), response.url || parsed.href);
   if (!hlsUrl) throw new Error('No HLS manifest found in embed');
   return { hlsUrl, referer: parsed.origin + '/' };
 }
@@ -240,8 +276,10 @@ function upstreamHeaders(referer, extra = {}) {
 
 // Some CDNs serve encrypted HLS segments as .html with text/html MIME.
 // Inspect only a small prefix, then replay every byte without buffering media.
-async function normalizeMediaResponse(response) {
-  if (!(response.headers.get('content-type') || '').toLowerCase().includes('text/html')) return response;
+async function normalizeMediaResponse(response, reya = false) {
+  const mediaType = (response.headers.get('content-type') || '').toLowerCase();
+  const wrapped = reya && mediaType.startsWith('image/png');
+  if (!wrapped && !mediaType.includes('text/html')) return response;
   if (!response.body) return null;
   const reader = response.body.getReader();
   const chunks = [];
@@ -261,15 +299,25 @@ async function normalizeMediaResponse(response) {
     offset += part.length;
     if (offset === prefix.length) break;
   }
-  const text = new TextDecoder().decode(prefix).trimStart();
-  const binary = prefix.some(byte => byte < 9 || (byte > 13 && byte < 32) || byte >= 128);
-  if (!binary || text.startsWith('<')) {
+  const pngLength = 70;
+  const pngHeader = [137, 80, 78, 71, 13, 10, 26, 10];
+  const pngEnd = [0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130];
+  const hasWrappedTs = wrapped && pngHeader.every((byte, i) => prefix[i] === byte)
+    && pngEnd.every((byte, i) => prefix[pngLength - pngEnd.length + i] === byte)
+    && [0, 188, 376].every(index => prefix[pngLength + index] === 0x47);
+  const hasBinaryHtml = !wrapped && prefix.some(byte => byte < 9 || (byte > 13 && byte < 32) || byte >= 128)
+    && !new TextDecoder().decode(prefix).trimStart().startsWith('<');
+  if (!hasWrappedTs && !hasBinaryHtml) {
     await reader.cancel().catch(() => {});
     return null;
   }
   const body = new ReadableStream({
     start(controller) {
-      chunks.forEach(chunk => controller.enqueue(chunk));
+      let skip = hasWrappedTs ? pngLength : 0;
+      for (const chunk of chunks) {
+        if (chunk.length > skip) controller.enqueue(chunk.subarray(skip));
+        skip = Math.max(0, skip - chunk.length);
+      }
       if (ended) controller.close();
     },
     async pull(controller) {
@@ -280,11 +328,15 @@ async function normalizeMediaResponse(response) {
     cancel(reason) { return reader.cancel(reason); },
   });
   const headers = new Headers(response.headers);
-  headers.set('Content-Type', 'application/octet-stream');
+  headers.set('Content-Type', hasWrappedTs ? 'video/mp2t' : 'application/octet-stream');
+  if (hasWrappedTs) {
+    headers.delete('Content-Length');
+    headers.delete('Content-Range');
+  }
   return new Response(body, { status: response.status, headers });
 }
 
-async function probeHls(hlsUrl, referer, signal) {
+async function probeHls(hlsUrl, referer, signal, reya = false) {
   let manifestUrl = hlsUrl;
 
   // Follow a master playlist into its first media playlist. Two levels covers
@@ -301,20 +353,19 @@ async function probeHls(hlsUrl, referer, signal) {
       .find(line => line && !line.startsWith('#'));
     if (!firstUri) return false;
 
-    const resolvedUri = new URL(firstUri, manifestUrl).href;
+    const resolvedUri = new URL(firstUri, response.url || manifestUrl).href;
     if (manifest.includes('#EXT-X-STREAM-INF')) {
       manifestUrl = resolvedUri;
       continue;
     }
 
-    // Validate that the CDN will actually serve media, not just a manifest.
-    // Cancel immediately after headers arrive so the availability check does not
-    // download a complete segment.
+    // Use the same GET as playback. Some mirrors reject or substitute a
+    // placeholder for range requests. Cancel once we have checked the response.
     const segment = await fetch(resolvedUri, {
       signal,
-      headers: upstreamHeaders(referer, { Range: 'bytes=0-1023' }),
+      headers: upstreamHeaders(referer),
     });
-    const media = await normalizeMediaResponse(segment);
+    const media = await normalizeMediaResponse(segment, reya);
     const mediaType = media?.headers.get('content-type') || '';
     const available = Boolean(media?.ok && !/^(?:image\/|application\/json\b|text\/)/i.test(mediaType));
     await media?.body?.cancel().catch(() => {});
@@ -368,6 +419,22 @@ export default {
       return new Response('url or embed parameter required', { status: 400, headers: CORS });
     }
 
+    const reyaEmbed = embedUrl?.startsWith('https://' + REYA_HOST + '/');
+    const reyaMedia = reyaEmbed || url.searchParams.get('reya') === '1';
+    const pageReferer = url.searchParams.get('referer') || 'https://anineko.to/';
+    const resolveRequestEmbed = async (signal) => {
+      if (!reyaEmbed) return resolveEmbed(embedUrl, pageReferer, signal);
+      const key = new URL(url.origin + url.pathname);
+      key.searchParams.set('reyaResolved', embedUrl);
+      const cached = await caches.default.match(key.href);
+      if (cached) return cached.json();
+      const resolved = await resolveEmbed(embedUrl, pageReferer, signal);
+      await caches.default.put(key.href, Response.json(resolved, {
+        headers: { 'Cache-Control': `public, max-age=${AVAILABLE_CACHE_SECONDS}` },
+      })).catch(() => {});
+      return resolved;
+    };
+
     // Cache working streams, but let temporary failures be retried immediately.
     if (wantsProbe) {
       const cache = caches.default;
@@ -376,24 +443,20 @@ export default {
 
       const controller = new AbortController();
       const movieProbe = /^https:\/\/player\.vidzee\.wtf\//.test(embedUrl || '');
-      const timeout = setTimeout(() => controller.abort(), movieProbe ? 12_000 : PROBE_TIMEOUT_MS);
+      const timeout = setTimeout(() => controller.abort(), reyaEmbed ? REYA_TIMEOUT_MS : movieProbe ? 12_000 : PROBE_TIMEOUT_MS);
       let available = false;
       try {
         let hlsUrl = targetUrl;
         let probeReferer;
         if (embedUrl) {
-          const resolved = await resolveEmbed(
-            embedUrl,
-            url.searchParams.get('referer') || 'https://anineko.to/',
-            controller.signal
-          );
+          const resolved = await resolveRequestEmbed(controller.signal);
           hlsUrl = resolved.hlsUrl;
           probeReferer = resolved.referer;
         }
         probeReferer = probeReferer
           || url.searchParams.get('referer')
           || new URL(hlsUrl).origin + '/';
-        available = await probeHls(hlsUrl, probeReferer, controller.signal);
+        available = reyaEmbed || await probeHls(hlsUrl, probeReferer, controller.signal, reyaMedia);
       } catch { /* unavailable or timed out */ }
       finally { clearTimeout(timeout); }
 
@@ -409,10 +472,7 @@ export default {
     let resolvedReferer;
     if (embedUrl) {
       try {
-        const resolved = await resolveEmbed(
-          embedUrl,
-          url.searchParams.get('referer') || 'https://anineko.to/'
-        );
+        const resolved = await resolveRequestEmbed(reyaEmbed ? AbortSignal.timeout(REYA_TIMEOUT_MS) : undefined);
         decodedUrl = resolved.hlsUrl;
         resolvedReferer = resolved.referer;
       } catch (err) {
@@ -459,8 +519,8 @@ export default {
     let upstreamCT = response.headers.get('content-type') || '';
 
     // CDN returned a Cloudflare block/challenge page — tell client to use fallback proxy
-    if (upstreamCT.toLowerCase().includes('text/html')) {
-      const media = isM3u8 ? null : await normalizeMediaResponse(response);
+    if (upstreamCT.toLowerCase().includes('text/html') || (reyaMedia && /^image\/png\b/i.test(upstreamCT))) {
+      const media = isM3u8 ? null : await normalizeMediaResponse(response, reyaMedia);
       if (!media) return new Response('Upstream blocked this request', { status: 530, headers: CORS });
       response = media;
       upstreamCT = media.headers.get('content-type');
@@ -470,12 +530,12 @@ export default {
 
     if (isManifest) {
       const text   = await response.text();
-      const urlObj = new URL(decodedUrl);
+      const urlObj = new URL(response.url || decodedUrl);
       const workerBase = url.origin + url.pathname;
 
       const makeProxied = (rawUrl) => {
         const abs = new URL(rawUrl, urlObj).href;
-        return `${workerBase}?url=${encodeURIComponent(abs)}&referer=${encodeURIComponent(decodedReferer)}`;
+        return `${workerBase}?url=${encodeURIComponent(abs)}&referer=${encodeURIComponent(decodedReferer)}${reyaMedia ? '&reya=1' : ''}`;
       };
 
       const rewritten = text.split('\n').map(line => {

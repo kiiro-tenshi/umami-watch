@@ -14,7 +14,7 @@ export async function resolveMovieStream(content, workerBase, overrides = {}) {
   if (!response.ok) throw new Error(data.error || 'Could not load movie sources.');
   const subtitles = (overrides.subtitles || findMovieSubtitles)(content, workerBase).catch(() => []);
   const sources = buildProxiedHlsSources(data, workerBase);
-  const probe = (overrides.probe || probeAvailableHlsSources)(sources, fetchFn, 1, 15_000);
+  const probe = (overrides.probe || probeAvailableHlsSources)(sources, fetchFn, 1, 50_000);
   const source = await probe.first;
   if (!source) {
     probe.cancel();

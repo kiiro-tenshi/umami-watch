@@ -85,21 +85,22 @@ describe('Cloudflare HLS embed resolver', () => {
 
   it('probes a manifest and media segment entirely at Cloudflare', async () => {
     const cache = stubEdgeCache();
+    const redirectedManifest = new Response(
+      '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\n720p.m3u8\n',
+      { headers: { 'Content-Type': 'application/vnd.apple.mpegurl' } },
+    );
+    Object.defineProperty(redirectedManifest, 'url', { value: 'https://cdn.example/redirected/master.m3u8' });
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(new Response(
         '<script>const src = "https://otakuvid.online/hls/master.m3u8";</script>',
         { headers: { 'Content-Type': 'text/html' } }
       ))
-      .mockResolvedValueOnce(new Response(
-        '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\n720p.m3u8\n',
-        { headers: { 'Content-Type': 'application/vnd.apple.mpegurl' } }
-      ))
+      .mockResolvedValueOnce(redirectedManifest)
       .mockResolvedValueOnce(new Response(
         '#EXTM3U\n#EXTINF:10,\nsegment-1.ts\n',
         { headers: { 'Content-Type': 'application/vnd.apple.mpegurl' } }
       ))
       .mockResolvedValueOnce(new Response(new Uint8Array([1, 2, 3]), {
-        status: 206,
         headers: { 'Content-Type': 'video/mp2t' },
       }));
     vi.stubGlobal('fetch', fetchMock);
@@ -116,8 +117,8 @@ describe('Cloudflare HLS embed resolver', () => {
     expect(cache.put).toHaveBeenCalledOnce();
     expect(fetchMock).toHaveBeenNthCalledWith(
       4,
-      'https://otakuvid.online/hls/segment-1.ts',
-      expect.objectContaining({ headers: expect.objectContaining({ Range: 'bytes=0-1023' }) })
+      'https://cdn.example/redirected/segment-1.ts',
+      expect.objectContaining({ headers: expect.not.objectContaining({ Range: expect.anything() }) })
     );
   });
 

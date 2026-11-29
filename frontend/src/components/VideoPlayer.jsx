@@ -272,6 +272,8 @@ export default function VideoPlayer({ options, tracks = [], onReady, onError, on
 
     if (isM3u8 && Hls.isSupported()) {
       const adaptiveBuffer = getAdaptiveBufferConfig();
+      // A watch-party guest on a different edge may need a fresh Reya resolution.
+      const usesReya = src.includes('embed=https%3A%2F%2Fvidnst.reyamika.eu.cc%2F');
       const hls = new Hls({
         enableWorker: true,
         autoStartLoad: true,
@@ -287,8 +289,8 @@ export default function VideoPlayer({ options, tracks = [], onReady, onError, on
         },
         manifestLoadPolicy: {
           default: {
-            maxTimeToFirstByteMs: 10_000,
-            maxLoadTimeMs: 20_000,
+            maxTimeToFirstByteMs: usesReya ? 47_000 : 10_000,
+            maxLoadTimeMs: usesReya ? 50_000 : 20_000,
             timeoutRetry: { maxNumRetry: 3, retryDelayMs: 1000, maxRetryDelayMs: 4000 },
             errorRetry:   { maxNumRetry: 3, retryDelayMs: 1000, maxRetryDelayMs: 4000 },
           },
@@ -312,7 +314,7 @@ export default function VideoPlayer({ options, tracks = [], onReady, onError, on
       // Fail over promptly instead of leaving the loading spinner indefinitely.
       startupTimer = setTimeout(() => {
         reportStreamFailure('Stream startup timed out. Switching source...', { fatal: true, type: 'startup-timeout' });
-      }, 20_000);
+      }, usesReya ? 55_000 : 20_000);
 
       hls.on(Hls.Events.FRAG_BUFFERED, () => {
         clearTimeout(startupTimer);

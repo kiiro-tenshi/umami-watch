@@ -11,7 +11,10 @@ router.get('/sources', (req, res) => {
     return res.status(400).json({ error: 'Valid type, tmdbId, season and episode are required.' });
   }
   const path = type === 'movie' ? `/movie/${tmdbId}` : `/tv/${tmdbId}/${season}/${episode}`;
-  res.json({ sources: [{ label: 'VidZee dcloud HLS', embedUrl: `https://player.vidzee.wtf${path}`, referer: 'https://player.vidzee.wtf/', tracks: [] }] });
+  res.json({ sources: [
+    { label: 'Reya HLS', embedUrl: `https://vidnst.reyamika.eu.cc${path}`, referer: 'https://vidnst.reyamika.eu.cc/', tracks: [] },
+    { label: 'VidZee dcloud HLS', embedUrl: `https://player.vidzee.wtf${path}`, referer: 'https://player.vidzee.wtf/', tracks: [] },
+  ] });
 });
 
 export default router;
