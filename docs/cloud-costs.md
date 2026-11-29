@@ -47,8 +47,10 @@ trigger is unchanged. Before releasing this configuration:
 The cleanup script refuses to proceed if the trigger values differ or a serving
 or tagged revision still references a migrated secret. Old revisions that used
 these secrets cannot simply be switched back into traffic after deletion. To
-roll back, redeploy a retained image using the new ordinary environment variables
-and the remaining private secrets. Do not rerun an older release's build config
+roll back, redeploy a retained image using the ordinary environment variables
+it supports and the remaining private secrets. Images before the migration expect
+`FIREBASE_PROJECT_ID`, `FIREBASE_STORAGE_BUCKET`, and `ALLOWED_ORIGINS`. The updated
+image also accepts the `PUBLIC_` versions of these variables. Do not rerun an older release's build config
 that still expects the deleted public secrets.
 
 After removing these eight secrets, the audited inventory has six billable active
@@ -73,8 +75,8 @@ Firestore and verifies Firebase ID tokens; it does not administer Auth users or
 use Cloud Storage. Recheck permissions if that changes.
 
 After that grant, deploy a revision without the `/run/secrets/firebase-sa.json`
-mount and without `GOOGLE_APPLICATION_CREDENTIALS`; retain `FIREBASE_PROJECT_ID`
-and `FIREBASE_STORAGE_BUCKET`. The server already supports Application Default
+mount and without `GOOGLE_APPLICATION_CREDENTIALS`. Retain `PUBLIC_FIREBASE_PROJECT_ID`
+and `PUBLIC_FIREBASE_STORAGE_BUCKET`. The server already supports Application Default
 Credentials. Validate sign-in and authenticated Firestore reads/writes before
 removing the old secret or revoking its original IAM service-account key. Deleting
 the Secret Manager copy alone does not revoke the key. This extra migration is

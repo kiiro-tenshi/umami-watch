@@ -315,7 +315,8 @@ async function probeHls(hlsUrl, referer, signal) {
       headers: upstreamHeaders(referer, { Range: 'bytes=0-1023' }),
     });
     const media = await normalizeMediaResponse(segment);
-    const available = Boolean(media?.ok);
+    const mediaType = media?.headers.get('content-type') || '';
+    const available = Boolean(media?.ok && !/^(?:image\/|application\/json\b|text\/)/i.test(mediaType));
     await media?.body?.cancel().catch(() => {});
     return available;
   }

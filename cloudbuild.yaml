@@ -51,7 +51,8 @@ steps:
       - '--set-secrets'
       - 'TURNSTILE_SECRET_KEY=TURNSTILE_SECRET_KEY:latest,/run/secrets/firebase-sa.json=FIREBASE_SERVICE_ACCOUNT:latest'
       - '--update-env-vars'
-      - '^|^FIREBASE_PROJECT_ID=$_VITE_FIREBASE_PROJECT_ID|FIREBASE_STORAGE_BUCKET=$_VITE_FIREBASE_STORAGE_BUCKET|ALLOWED_ORIGINS=$_ALLOWED_ORIGINS|GOOGLE_APPLICATION_CREDENTIALS=/run/secrets/firebase-sa.json'
+      # Use distinct names so gcloud can add literals before replacing secret bindings.
+      - '^|^PUBLIC_FIREBASE_PROJECT_ID=$_VITE_FIREBASE_PROJECT_ID|PUBLIC_FIREBASE_STORAGE_BUCKET=$_VITE_FIREBASE_STORAGE_BUCKET|PUBLIC_ALLOWED_ORIGINS=$_ALLOWED_ORIGINS|GOOGLE_APPLICATION_CREDENTIALS=/run/secrets/firebase-sa.json'
 
 availableSecrets:
   secretManager:

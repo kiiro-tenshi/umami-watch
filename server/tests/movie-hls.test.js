@@ -60,4 +60,16 @@ describe('movie HLS at the Worker', () => {
     const response = await worker.fetch(new Request('https://worker.example/?embed=https://player.vidzee.wtf/tv/108978/1/1&probe=1'), {}, { waitUntil: vi.fn() });
     expect(await response.json()).toEqual({ available: true });
   });
+
+  it('does not advertise a stream whose media endpoint returns an image placeholder', async () => {
+    const cache = { match: vi.fn(), put: vi.fn() };
+    vi.stubGlobal('caches', { default: cache });
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(Response.json({ url: 'https://cdn.example/index.m3u8' }))
+      .mockResolvedValueOnce(new Response('#EXTM3U\n#EXTINF:10,\nsegment.ts\n'))
+      .mockResolvedValueOnce(new Response(new Uint8Array(70), { headers: { 'content-type': 'image/png' } })));
+    const response = await worker.fetch(new Request('https://worker.example/?embed=https://player.vidzee.wtf/movie/550&probe=1'), {}, { waitUntil: vi.fn() });
+    expect(await response.json()).toEqual({ available: false });
+    expect(cache.put).not.toHaveBeenCalled();
+  });
 });

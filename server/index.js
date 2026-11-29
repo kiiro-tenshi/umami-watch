@@ -11,8 +11,10 @@ import admin from 'firebase-admin';
 import { existsSync, readFileSync } from 'fs';
 
 const saPath = process.env.GOOGLE_APPLICATION_CREDENTIALS;
-const projectId = process.env.FIREBASE_PROJECT_ID;
-const storageBucket = process.env.FIREBASE_STORAGE_BUCKET || (projectId ? `${projectId}.firebasestorage.app` : undefined);
+const projectId = process.env.PUBLIC_FIREBASE_PROJECT_ID || process.env.FIREBASE_PROJECT_ID;
+const storageBucket = process.env.PUBLIC_FIREBASE_STORAGE_BUCKET
+  || process.env.FIREBASE_STORAGE_BUCKET
+  || (projectId ? `${projectId}.firebasestorage.app` : undefined);
 
 if (saPath && existsSync(saPath)) {
   const sa = JSON.parse(readFileSync(saPath, 'utf8'));
@@ -41,8 +43,9 @@ const __dirname = dirname(__filename);
 const app = express();
 const httpServer = createServer(app);
 
-const allowedOrigins = process.env.ALLOWED_ORIGINS
-  ? process.env.ALLOWED_ORIGINS.split(',')
+const configuredOrigins = process.env.PUBLIC_ALLOWED_ORIGINS || process.env.ALLOWED_ORIGINS;
+const allowedOrigins = configuredOrigins
+  ? configuredOrigins.split(',')
   : ['http://localhost:5173', 'http://localhost:8080'];
 
 const io = new Server(httpServer, { cors: { origin: allowedOrigins, methods: ['GET', 'POST'] } });
