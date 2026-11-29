@@ -198,6 +198,9 @@ The emulator dashboard is at http://localhost:4000. Stop with
 
 Deployments are fully automated via **Cloud Build tag triggers**.
 
+For cost-saving configuration, image retention, and the required trigger setup
+before the next release, see [Google Cloud costs](docs/cloud-costs.md).
+
 1. **Tag your release:**
    ```bash
    git tag v1.0.0

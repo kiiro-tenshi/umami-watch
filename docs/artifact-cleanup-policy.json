@@ -1,0 +1,40 @@
+[
+  {
+    "name": "delete-old-umami-images",
+    "action": { "type": "Delete" },
+    "condition": {
+      "packageNamePrefixes": ["umami-watch"],
+      "tagState": "any",
+      "olderThan": "14d"
+    }
+  },
+  {
+    "name": "keep-recent-versions",
+    "action": { "type": "Keep" },
+    "mostRecentVersions": {
+      "packageNamePrefixes": ["umami-watch"],
+      "keepCount": 15
+    }
+  },
+  {
+    "name": "keep-production-tag",
+    "action": { "type": "Keep" },
+    "condition": {
+      "packageNamePrefixes": ["umami-watch"],
+      "tagState": "tagged",
+      "tagPrefixes": ["latest", "retain-"]
+    }
+  },
+  {
+    "name": "keep-migration-rollback-images",
+    "action": { "type": "Keep" },
+    "condition": {
+      "packageNamePrefixes": ["umami-watch"],
+      "versionNamePrefixes": [
+        "sha256:eab4a41f22a3f579bea21801918181ff",
+        "sha256:b4e95cf2283990f56df96dca3ece43f90",
+        "sha256:98ae2b4eb8c59c143d91ae4615ee2c69"
+      ]
+    }
+  }
+]
