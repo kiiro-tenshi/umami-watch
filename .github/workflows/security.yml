@@ -53,6 +53,18 @@ jobs:
           severity-cutoff: high
           output-format: json
           output-file: grype-container.json
+      - name: Show blocking container vulnerabilities
+        if: always() && hashFiles('grype-container.json') != ''
+        run: |
+          jq -r '
+            .matches[]
+            | select(.vulnerability.severity == "High" or .vulnerability.severity == "Critical")
+            | [.vulnerability.id, .vulnerability.severity,
+               .artifact.name, .artifact.version,
+               ((.vulnerability.fix.versions // []) | join(",")),
+               ([.artifact.locations[]?.path] | join(","))]
+            | @tsv
+          ' grype-container.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:

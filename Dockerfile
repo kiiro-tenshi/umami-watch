@@ -39,6 +39,10 @@ RUN apk upgrade --no-cache && npm install --global npm@12.2.3
 WORKDIR /app/server
 COPY server/package*.json ./
 RUN npm ci --omit=dev
+# Node bundles OpenSSL; these shared libraries are only needed by OS tooling.
+# Keep the CA bundle explicitly before removing apk and its crypto dependencies.
+RUN apk add --no-cache ca-certificates-bundle \
+    && apk del --purge apk-tools libssl3 libcrypto3
 COPY server/ ./
 WORKDIR /app
 COPY --from=frontend-builder /app/frontend/dist ./public
