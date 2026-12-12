@@ -23,6 +23,9 @@ const mockHlsInstance = {
   destroy: vi.fn(),
   levels: [],
   currentLevel: -1,
+  autoLevelEnabled: true,
+  autoLevelCapping: -1,
+  nextAutoLevel: -1,
   config: {},
 };
 
@@ -38,7 +41,7 @@ vi.mock('hls.js', () => ({
     }),
     {
       isSupported: vi.fn(() => false), // force non-HLS path for most tests
-      Events: { ERROR: 'hlsError', MANIFEST_PARSED: 'manifestParsed', FRAG_BUFFERED: 'fragBuffered' },
+      Events: { ERROR: 'hlsError', MANIFEST_PARSED: 'manifestParsed', FRAG_BUFFERED: 'fragBuffered', FRAG_LOADED: 'fragLoaded' },
     }
   ),
 }));
@@ -60,6 +63,9 @@ describe('VideoPlayer', () => {
     mockHlsInstance.config = {};
     mockHlsInstance.levels = [];
     mockHlsInstance.currentLevel = -1;
+    mockHlsInstance.autoLevelEnabled = true;
+    mockHlsInstance.autoLevelCapping = -1;
+    mockHlsInstance.nextAutoLevel = -1;
     Hls.isSupported.mockReturnValue(false);
   });
 
@@ -146,6 +152,54 @@ describe('VideoPlayer', () => {
     expect(mockHlsInstance.currentLevel).toBe(2);
     act(() => plyrOptions.quality.onChange(0));
     expect(mockHlsInstance.currentLevel).toBe(-1);
+  });
+
+  it('caps Auto quality after repeated slow segments with little buffer without restarting playback', () => {
+    Hls.isSupported.mockReturnValue(true);
+    mockHlsInstance.levels = [
+      { height: 360, bitrate: 800_000 },
+      { height: 720, bitrate: 2_800_000 },
+      { height: 1080, bitrate: 5_500_000 },
+    ];
+    const onError = vi.fn();
+    render(<VideoPlayer options={{ sources: [{ src: 'https://worker.example/stream.m3u8', type: 'application/x-mpegURL' }] }} onError={onError} />);
+    act(() => mockHlsHandlers.get('manifestParsed')());
+    const loaded = (level, loadMs) => act(() => mockHlsHandlers.get('fragLoaded')(null, {
+      frag: { type: 'main', level, duration: 4, stats: { loading: { start: 100, first: 1500, end: 100 + loadMs } } },
+    }));
+    loaded(2, 7600);
+    expect(mockHlsInstance.autoLevelCapping).toBe(-1);
+    loaded(2, 3400);
+    expect(mockHlsInstance.autoLevelCapping).toBe(1);
+    expect(mockHlsInstance.nextAutoLevel).toBe(1);
+    // A cached segment must not remove the safety ceiling.
+    loaded(1, 70);
+    expect(mockHlsInstance.autoLevelCapping).toBe(1);
+    loaded(1, 5000);
+    loaded(1, 5000);
+    expect(mockHlsInstance.autoLevelCapping).toBe(0);
+    expect(onError).not.toHaveBeenCalled();
+    expect(mockHlsInstance.loadSource).toHaveBeenCalledOnce();
+    expect(mockHlsInstance.destroy).not.toHaveBeenCalled();
+    act(() => Plyr.mock.calls.at(-1)[1].quality.onChange(0));
+    expect(mockHlsInstance.autoLevelCapping).toBe(-1);
+  });
+
+  it.each(['manual', 'healthy-buffer', 'audio', 'fast'])('does not cap quality for %s playback', (scenario) => {
+    Hls.isSupported.mockReturnValue(true);
+    mockHlsInstance.levels = [{ height: 360, bitrate: 800_000 }, { height: 720, bitrate: 2_800_000 }];
+    mockHlsInstance.autoLevelEnabled = scenario !== 'manual';
+    render(<VideoPlayer options={{ sources: [{ src: 'https://worker.example/stream.m3u8', type: 'application/x-mpegURL' }] }} />);
+    if (scenario === 'healthy-buffer') {
+      Object.defineProperty(document.querySelector('video'), 'buffered', {
+        configurable: true, value: { length: 1, start: () => 0, end: () => 60 },
+      });
+    }
+    for (let i = 0; i < 2; i += 1) act(() => mockHlsHandlers.get('fragLoaded')(null, {
+      frag: { type: scenario === 'audio' ? 'audio' : 'main', level: 1, duration: 4,
+        stats: { loading: { start: 100, end: scenario === 'fast' ? 1100 : 5100 } } },
+    }));
+    expect(mockHlsInstance.autoLevelCapping).toBe(-1);
   });
 
   it('updates the active HLS buffer profile when the network changes', () => {

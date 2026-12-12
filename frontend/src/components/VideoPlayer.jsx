@@ -297,6 +297,36 @@ export default function VideoPlayer({ options, tracks = [], onReady, onError, on
         },
       });
       hlsRef.current = hls;
+      let slowFragmentCount = 0;
+
+      hls.on(Hls.Events.FRAG_LOADED, (_event, { frag, part }) => {
+        if (cleanedUp || sourceFailed || frag.type !== 'main' || !hls.autoLevelEnabled) return;
+        const stats = part?.stats || frag.stats;
+        const duration = part?.duration || frag.duration;
+        const loadMs = stats?.loading?.end - stats?.loading?.start;
+        if (stats?.aborted || !(duration > 0) || !(loadMs > 0)) return;
+
+        let bufferAhead = 0;
+        for (let i = 0; i < video.buffered.length; i += 1) {
+          if (video.buffered.start(i) <= video.currentTime && video.buffered.end(i) > video.currentTime) {
+            bufferAhead = video.buffered.end(i) - video.currentTime;
+            break;
+          }
+        }
+        // Cached fragments can make bandwidth look much faster than the next
+        // cold CDN request. Include first-byte delay and retain a lower ceiling
+        // when repeated slow downloads threaten to drain the playback buffer.
+        slowFragmentCount = bufferAhead < 20 && loadMs >= duration * 800 ? slowFragmentCount + 1 : 0;
+        if (slowFragmentCount < 2) return;
+        slowFragmentCount = 0;
+        const current = hls.levels[frag.level];
+        const lower = getHlsQualityLevels(hls.levels).levels.find(level =>
+          level.height < current?.height && level.bitrate < current?.bitrate
+        );
+        if (!lower || (hls.autoLevelCapping >= 0 && hls.autoLevelCapping <= lower.index)) return;
+        hls.autoLevelCapping = lower.index;
+        hls.nextAutoLevel = lower.index;
+      });
 
       connection = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
       handleConnectionChange = () => {
@@ -333,6 +363,8 @@ export default function VideoPlayer({ options, tracks = [], onReady, onError, on
           forced: true,
           onChange: (height) => {
             if (Number(height) === 0) {
+              slowFragmentCount = 0;
+              hls.autoLevelCapping = -1;
               hls.currentLevel = -1;
               return;
             }
