@@ -41,8 +41,11 @@ COPY server/package*.json ./
 RUN npm ci --omit=dev
 # Node bundles OpenSSL; these shared libraries are only needed by OS tooling.
 # Keep the CA bundle explicitly before removing apk and its crypto dependencies.
-RUN apk add --no-cache ca-certificates-bundle \
-    && apk del --purge apk-tools libssl3 libcrypto3
+RUN apk upgrade --no-cache \
+    && apk add --no-cache ca-certificates-bundle \
+    && apk del --purge apk-tools libssl3 libcrypto3 \
+    # The runtime starts Node directly; omit npm and its bundled dependencies.
+    && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 COPY server/ ./
 WORKDIR /app
 COPY --from=frontend-builder /app/frontend/dist ./public
