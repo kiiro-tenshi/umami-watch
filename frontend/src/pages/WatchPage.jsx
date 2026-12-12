@@ -189,6 +189,8 @@ export default function WatchPage() {
       // Loading unmounts the old player. Do not broadcast its position while
       // resolving the next movie or episode.
       playerRef.current = null;
+      resumePositionRef.current = null;
+      resumePlayingRef.current = false;
       setLoading(true);
       setError(null);
       try {
@@ -627,9 +629,12 @@ export default function WatchPage() {
     player.on('ended', () => { if (playerRef.current === player) { saveHistoryRef.current?.(player); endedRef.current?.(); } });
     const applyPendingSync = () => {
       const pending = pendingSyncRef.current;
-      if (!pending) return;
+      if (!pending || playerRef.current !== player || !player.duration) return;
+      if (typeof pending.position === 'number') {
+        player.currentTime = pending.position;
+        if (Math.abs(player.currentTime - Math.min(pending.position, player.duration)) > 0.5) return;
+      }
       pendingSyncRef.current = null;
-      if (typeof pending.position === 'number') player.currentTime = pending.position;
       if (pending.playing) player.play().catch(() => {});
       else player.pause();
     };
@@ -639,10 +644,22 @@ export default function WatchPage() {
     });
     const resumePosition = resumePositionRef.current;
     if (resumePosition != null) {
-      player.currentTime = resumePosition;
-      resumePositionRef.current = null;
-      if (resumePlayingRef.current) player.play().catch(() => {});
-      resumePlayingRef.current = false;
+      const restorePosition = () => {
+        if (playerRef.current !== player || resumePositionRef.current == null || !player.duration) return;
+        const target = Math.min(resumePositionRef.current, player.duration);
+        player.currentTime = target;
+        // Plyr ignores seeks before metadata. Keep the checkpoint until accepted,
+        // including if another source fails while this one is still loading.
+        if (Math.abs(player.currentTime - target) > 0.5) return;
+        resumePositionRef.current = null;
+        const playing = resumePlayingRef.current;
+        resumePlayingRef.current = false;
+        if (playing) player.play().catch(() => {});
+      };
+      player.on('loadedmetadata', restorePosition);
+      player.on('durationchange', restorePosition);
+      player.on('canplay', restorePosition);
+      restorePosition();
     } else if (!roomId && user && (kitsuId || tmdbId)) {
       const histKey = type === 'anime' ? getAnimeHistoryKey(kitsuId, epNum, animeSource) : `${type}_${tmdbId}`;
       const applyResume = item => {
@@ -673,6 +690,8 @@ export default function WatchPage() {
       // Coalesce heartbeats received during buffering and catch up once media
       // advances again instead of repeatedly cancelling slow fragment downloads.
       player.on('playing', applyPendingSync);
+      player.on('loadedmetadata', applyPendingSync);
+      player.on('canplay', applyPendingSync);
     }
     // Apply buffered sync:state that arrived before player was ready
     if (roomId && !isHost && pendingSyncRef.current) {
@@ -687,6 +706,11 @@ export default function WatchPage() {
   const handleSourceSwitch = (idx) => {
     const src = sources[idx];
     if (!src) return;
+    const player = playerRef.current;
+    if (Number.isFinite(player?.currentTime) && player.currentTime > 0 && resumePositionRef.current == null) {
+      resumePositionRef.current = player.currentTime;
+      resumePlayingRef.current = !player.paused;
+    }
     playerRef.current = null;
     streamUrlRef.current = src.url;
     setActiveSourceIdx(idx);
@@ -716,7 +740,7 @@ export default function WatchPage() {
     if (!current) return false;
     const player = playerRef.current;
     const currentTime = player?.currentTime;
-    if (Number.isFinite(currentTime) && currentTime > 0) {
+    if (Number.isFinite(currentTime) && currentTime > 0 && resumePositionRef.current == null) {
       resumePositionRef.current = currentTime;
       resumePlayingRef.current = !player.paused;
     }
@@ -751,7 +775,7 @@ export default function WatchPage() {
     const current = sources[activeSourceIdx];
     if (!current) return false;
     const player = playerRef.current;
-    if (Number.isFinite(player?.currentTime) && player.currentTime > 0) {
+    if (Number.isFinite(player?.currentTime) && player.currentTime > 0 && resumePositionRef.current == null) {
       resumePositionRef.current = player.currentTime;
       resumePlayingRef.current = !player.paused;
     }

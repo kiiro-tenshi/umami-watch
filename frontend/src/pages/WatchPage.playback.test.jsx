@@ -1,17 +1,21 @@
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, useLocation } from 'react-router-dom';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   user: { uid: 'viewer' },
-  socket: { socketRef: { current: { on: () => {}, off: () => {}, emit: () => {} } }, connected: false },
+  socket: { socketRef: { current: { on: vi.fn(), off: vi.fn(), emit: vi.fn() } }, connected: false },
   player: null,
   options: null,
+  durationAtReady: 1000,
+  streamError: null,
+  streamRetry: null,
   getDoc: vi.fn(),
   setDoc: vi.fn(async () => {}),
 }));
 vi.mock('../hooks/useAuth', () => ({ useAuth: () => ({ user: mocks.user }) }));
+vi.mock('../components/ChatPanel', () => ({ default: () => null }));
 vi.mock('../hooks/useSocket', () => ({ useSocket: () => mocks.socket }));
 vi.mock('../hooks/useWatchedEps', () => ({ useWatchedEps: () => ({ watchedEps: new Set(), updateWatched: () => {} }) }));
 vi.mock('../firebase', () => ({ db: {}, auth: { currentUser: { getIdToken: async () => 'token' } } }));
@@ -31,14 +35,21 @@ vi.mock('../api/movieStreams', () => ({
 }));
 vi.mock('../components/VideoPlayer', async () => {
   const { useEffect } = await import('react');
-  return { default: ({ onReady, options }) => {
+  return { default: ({ onReady, onError, onRetry, options }) => {
     mocks.options = options;
+    mocks.streamError = onError;
+    mocks.streamRetry = onRetry;
     useEffect(() => {
       const handlers = new Map();
+      let position = 0;
       const player = {
-        currentTime: 0, duration: 1000, paused: true,
-        on: (name, fn) => handlers.set(name, fn),
-        fire: name => handlers.get(name)?.(),
+        get currentTime() { return position; },
+        set currentTime(value) { if (this.duration) position = value; },
+        duration: mocks.durationAtReady, paused: true,
+        play: vi.fn(async () => { player.paused = false; }),
+        pause: vi.fn(() => { player.paused = true; }),
+        on: (name, fn) => handlers.set(name, [...(handlers.get(name) || []), fn]),
+        fire: name => handlers.get(name)?.forEach(fn => fn()),
       };
       mocks.player = player;
       onReady(player);
@@ -58,9 +69,12 @@ describe('watch-page playback features', () => {
     localStorage.clear();
     vi.clearAllMocks();
     mocks.player = null;
+    mocks.durationAtReady = 1000;
+    mocks.socket.connected = false;
     mocks.getDoc.mockResolvedValue({ exists: () => false });
     Element.prototype.scrollIntoView = vi.fn();
   });
+  afterEach(() => vi.unstubAllGlobals());
 
   it('auto-plays the next season and saves the completed episode', async () => {
     open('/watch?type=tv&tmdbId=7&season=1&episode=2');
@@ -89,5 +103,67 @@ describe('watch-page playback features', () => {
     await waitFor(() => expect(mocks.player?.currentTime).toBe(300));
     act(() => { mocks.player.currentTime = 420; mocks.player.fire('pause'); });
     expect(mocks.setDoc).toHaveBeenCalledWith('users/viewer/history/movie_7', expect.objectContaining({ position: 420 }), { merge: true });
+  });
+
+  it('restores a stalled stream after metadata arrives, preserving its play state', async () => {
+    open('/watch?type=movie&tmdbId=7');
+    await screen.findByTestId('player');
+    const original = mocks.player;
+    original.currentTime = 420;
+    original.paused = false;
+    mocks.durationAtReady = 0;
+    act(() => expect(mocks.streamError()).toBe(true));
+    await waitFor(() => expect(mocks.player).not.toBe(original));
+    const replacement = mocks.player;
+    expect(replacement.currentTime).toBe(0);
+    expect(replacement.play).not.toHaveBeenCalled();
+    act(() => { replacement.duration = 1000; replacement.fire('loadedmetadata'); });
+    expect(replacement.currentTime).toBe(420);
+    expect(replacement.play).toHaveBeenCalledOnce();
+    act(() => { replacement.currentTime = 430; replacement.fire('canplay'); });
+    expect(replacement.currentTime).toBe(430);
+  });
+
+  it('retains the recovery position across another failed startup and ignores old players', async () => {
+    open('/watch?type=movie&tmdbId=7');
+    await screen.findByTestId('player');
+    mocks.player.currentTime = 300;
+    mocks.durationAtReady = 0;
+    act(() => mocks.streamError());
+    const failedReplacement = mocks.player;
+    // A second failed startup reaches the terminal error; manual retry must
+    // retain the position from before the first replacement was mounted.
+    act(() => expect(mocks.streamError()).toBe(false));
+    act(() => mocks.streamRetry());
+    const replacement = mocks.player;
+    expect(replacement).not.toBe(failedReplacement);
+    act(() => { failedReplacement.duration = 1000; failedReplacement.fire('loadedmetadata'); });
+    expect(failedReplacement.currentTime).toBe(0);
+    act(() => { replacement.duration = 1000; replacement.fire('loadedmetadata'); });
+    expect(replacement.currentTime).toBe(300);
+    expect(replacement.play).not.toHaveBeenCalled();
+  });
+
+  it('holds watch-party sync until the replacement stream has metadata', async () => {
+    mocks.socket.connected = true;
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({
+      members: ['viewer'], hostId: 'host', contentTitle: 'Episode',
+      streamUrl: 'https://example.test/first.m3u8', streamType: 'hls',
+    }) })));
+    open('/watch?roomId=party');
+    await screen.findByTestId('player');
+    await waitFor(() => expect(mocks.socket.socketRef.current.on).toHaveBeenCalledWith('room:content-updated', expect.any(Function)));
+    const updateRoom = mocks.socket.socketRef.current.on.mock.calls.find(([name]) => name === 'room:content-updated')[1];
+    mocks.durationAtReady = 0;
+    act(() => updateRoom({
+      streamUrl: 'https://example.test/backup.m3u8', streamType: 'hls',
+      playback: { position: 480, playing: true },
+    }));
+    const replacement = mocks.player;
+    expect(replacement.currentTime).toBe(0);
+    expect(replacement.play).not.toHaveBeenCalled();
+    act(() => { replacement.duration = 1000; replacement.fire('loadedmetadata'); });
+    expect(replacement.currentTime).toBe(480);
+    expect(replacement.play).toHaveBeenCalledOnce();
   });
 });

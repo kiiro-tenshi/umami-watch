@@ -119,7 +119,7 @@ describe('VideoPlayer', () => {
     expect(getHlsQualityLevels([{ height: 360 }, { height: 480 }]).preferred.height).toBe(480);
   });
 
-  it('starts HLS at 1080p and exposes resolution choices to viewers', () => {
+  it('keeps adaptive quality enabled and lets viewers select a resolution or return to Auto', () => {
     Hls.isSupported.mockReturnValue(true);
     mockHlsInstance.levels = [
       { height: 360, bitrate: 800_000 },
@@ -134,14 +134,18 @@ describe('VideoPlayer', () => {
     );
     act(() => mockHlsHandlers.get('manifestParsed')());
 
-    expect(mockHlsInstance.currentLevel).toBe(1);
+    expect(mockHlsInstance.currentLevel).toBe(-1);
+    expect(mockPlyrInstance.quality).toBe(0);
     const plyrOptions = Plyr.mock.calls.at(-1)[1];
     expect(plyrOptions.controls).toContain('settings');
     expect(plyrOptions.settings).toEqual(['quality']);
-    expect(plyrOptions.quality).toMatchObject({ default: 1080, options: [1080, 720, 360] });
+    expect(plyrOptions.quality).toMatchObject({ default: 0, options: [0, 1080, 720, 360] });
+    expect(plyrOptions.i18n.qualityLabel[0]).toBe('Auto');
 
     act(() => plyrOptions.quality.onChange(720));
     expect(mockHlsInstance.currentLevel).toBe(2);
+    act(() => plyrOptions.quality.onChange(0));
+    expect(mockHlsInstance.currentLevel).toBe(-1);
   });
 
   it('updates the active HLS buffer profile when the network changes', () => {

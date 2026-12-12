@@ -327,20 +327,27 @@ export default function VideoPlayer({ options, tracks = [], onReady, onError, on
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
         if (cleanedUp) return;
         const qualityLevels = getHlsQualityLevels(hls.levels);
-        if (qualityLevels.preferred) hls.currentLevel = qualityLevels.preferred.index;
         const qualityOptions = qualityLevels.levels.length > 0 ? {
-          default: qualityLevels.preferred.height,
-          options: qualityLevels.levels.map(level => level.height),
+          default: 0,
+          options: [0, ...qualityLevels.levels.map(level => level.height)],
           forced: true,
           onChange: (height) => {
+            if (Number(height) === 0) {
+              hls.currentLevel = -1;
+              return;
+            }
             const selected = qualityLevels.levels.find(level => level.height === Number(height));
             if (selected) hls.currentLevel = selected.index;
           },
         } : undefined;
         const player = new Plyr(video, {
           ...plyrOpts,
+          i18n: { qualityLabel: { 0: 'Auto' } },
           ...(qualityOptions && { quality: qualityOptions }),
         });
+        // Older sessions saved the forced 1080p default in Plyr storage.
+        // Start each source in Auto so that saved value cannot disable ABR.
+        if (qualityOptions) player.quality = 0;
         initPlayer(player);
         setIsLoading(false);
         if (onReadyRef.current) onReadyRef.current(player);
