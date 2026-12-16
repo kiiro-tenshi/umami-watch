@@ -41,7 +41,8 @@ vi.mock('hls.js', () => ({
     }),
     {
       isSupported: vi.fn(() => false), // force non-HLS path for most tests
-      Events: { ERROR: 'hlsError', MANIFEST_PARSED: 'manifestParsed', FRAG_BUFFERED: 'fragBuffered', FRAG_LOADED: 'fragLoaded' },
+      DefaultConfig: { loader: class {} },
+      Events: { ERROR: 'hlsError', MANIFEST_PARSED: 'manifestParsed', FRAG_BUFFERED: 'fragBuffered', FRAG_LOADED: 'fragLoaded', LEVEL_LOADED: 'levelLoaded' },
     }
   ),
 }));
@@ -113,6 +114,29 @@ describe('VideoPlayer', () => {
       deviceMemory: 8,
       connection: { type: 'wifi', effectiveType: '4g', downlink: 20 },
     })).toMatchObject({ maxBufferLength: 90, maxMaxBufferLength: 180 });
+  });
+
+  it.each([false, true])('buffers a complete recorded episode for viewer=%s', (isViewer) => {
+    Hls.isSupported.mockReturnValue(true);
+    render(<VideoPlayer options={{ isViewer, sources: [{ src: 'https://worker.example/episode.m3u8', type: 'application/x-mpegURL' }] }} />);
+    act(() => mockHlsHandlers.get('levelLoaded')(null, { details: { live: false, totalduration: 1440.5 } }));
+    expect(mockHlsInstance.config).toMatchObject({ maxBufferLength: 1441, maxMaxBufferLength: 1441 });
+    expect(mockHlsInstance.loadSource).toHaveBeenCalledOnce();
+    expect(mockHlsInstance.destroy).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { live: true, totalduration: 1440 },
+    { live: false, totalduration: 0 },
+    { live: false, totalduration: Infinity },
+    { live: false, totalduration: NaN },
+  ])('retains a bounded startup buffer for live or unknown-duration playlists: %j', (details) => {
+    Hls.isSupported.mockReturnValue(true);
+    render(<VideoPlayer options={{ sources: [{ src: 'https://worker.example/stream.m3u8', type: 'application/x-mpegURL' }] }} />);
+    const initialBuffer = mockHlsInstance.config.maxMaxBufferLength;
+    act(() => mockHlsHandlers.get('levelLoaded')(null, { details }));
+    expect(mockHlsInstance.config.maxMaxBufferLength).toBe(initialBuffer);
+    expect(Number.isFinite(initialBuffer)).toBe(true);
   });
 
   it('prefers 1080p, then the next lower available resolution', () => {
@@ -226,6 +250,19 @@ describe('VideoPlayer', () => {
       connection.effectiveType = '3g';
       act(() => changeHandler());
       expect(mockHlsInstance.config).toMatchObject({ maxBufferLength: 30, maxMaxBufferLength: 60 });
+
+      act(() => mockHlsHandlers.get('levelLoaded')(null, { details: { live: false, totalduration: 1440 } }));
+      connection.type = 'wifi';
+      connection.effectiveType = '4g';
+      act(() => changeHandler());
+      expect(mockHlsInstance.config).toMatchObject({ maxBufferLength: 1440, maxMaxBufferLength: 1440 });
+
+      // HLS.js reduces this ceiling after a browser buffer-quota failure.
+      // Neither a quality playlist nor a network change should undo recovery.
+      mockHlsInstance.config.maxMaxBufferLength = 240;
+      act(() => mockHlsHandlers.get('levelLoaded')(null, { details: { live: false, totalduration: 1440.2 } }));
+      act(() => changeHandler());
+      expect(mockHlsInstance.config.maxMaxBufferLength).toBe(240);
 
       unmount();
       expect(connection.removeEventListener).toHaveBeenCalledWith('change', changeHandler);

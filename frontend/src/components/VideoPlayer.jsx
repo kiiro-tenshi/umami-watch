@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import Plyr from 'plyr';
 import Hls from 'hls.js';
 import { readPreference, writePreference } from '../utils/playerPreferences';
+import { createParallelHlsLoader } from '../utils/parallelHlsLoader';
 import 'plyr/dist/plyr.css';
 
 const TEXT_COLORS = [
@@ -223,6 +224,7 @@ export default function VideoPlayer({ options, tracks = [], onReady, onError, on
     let stallTimer = null;
     let connection = null;
     let handleConnectionChange = null;
+    let parallelLoader = null;
 
     const reportStreamFailure = (message, detail) => {
       if (cleanedUp || sourceFailed) return;
@@ -272,11 +274,15 @@ export default function VideoPlayer({ options, tracks = [], onReady, onError, on
 
     if (isM3u8 && Hls.isSupported()) {
       const adaptiveBuffer = getAdaptiveBufferConfig();
+      parallelLoader = createParallelHlsLoader(Hls.DefaultConfig.loader, frag =>
+        hlsRef.current?.levels[frag.level]?.details
+      );
       // A watch-party guest on a different edge may need a fresh Reya resolution.
       const usesReya = src.includes('embed=https%3A%2F%2Fvidnst.reyamika.eu.cc%2F');
       const hls = new Hls({
         enableWorker: true,
         autoStartLoad: true,
+        fLoader: parallelLoader.Loader,
         ...adaptiveBuffer,
         startLevel: -1,
         fragLoadPolicy: {
@@ -298,6 +304,19 @@ export default function VideoPlayer({ options, tracks = [], onReady, onError, on
       });
       hlsRef.current = hls;
       let slowFragmentCount = 0;
+      let buffersWholeVideo = false;
+
+      hls.on(Hls.Events.LEVEL_LOADED, (_event, { details }) => {
+        if (cleanedUp || buffersWholeVideo || details.live
+          || !Number.isFinite(details.totalduration) || details.totalduration <= 0) return;
+        // Keep downloading recorded video through the end instead of stopping
+        // after 30–180 seconds. Use a finite target so HLS.js can reduce it if
+        // the browser rejects an append because its media buffer is full.
+        const duration = Math.ceil(details.totalduration);
+        hls.config.maxBufferLength = duration;
+        hls.config.maxMaxBufferLength = duration;
+        buffersWholeVideo = true;
+      });
 
       hls.on(Hls.Events.FRAG_LOADED, (_event, { frag, part }) => {
         if (cleanedUp || sourceFailed || frag.type !== 'main' || !hls.autoLevelEnabled) return;
@@ -330,7 +349,14 @@ export default function VideoPlayer({ options, tracks = [], onReady, onError, on
 
       connection = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
       handleConnectionChange = () => {
-        Object.assign(hls.config, getAdaptiveBufferConfig());
+        const nextConfig = getAdaptiveBufferConfig();
+        if (buffersWholeVideo) {
+          // Retain the full-video target, including any browser quota reduction,
+          // across network changes and subsequent quality playlist loads.
+          delete nextConfig.maxBufferLength;
+          delete nextConfig.maxMaxBufferLength;
+        }
+        Object.assign(hls.config, nextConfig);
       };
       connection?.addEventListener?.('change', handleConnectionChange);
 
@@ -390,7 +416,7 @@ export default function VideoPlayer({ options, tracks = [], onReady, onError, on
       // Plyr's init resets video.preload to "none" and calls cancelRequests(),
       // which clears video.src. Setting src first and waiting for loadedmetadata
       // ensures the browser has committed to the resource before Plyr can interfere.
-      video.preload = 'metadata';
+      video.preload = 'auto';
       video.src = src;
 
       let settled = false;
@@ -432,6 +458,7 @@ export default function VideoPlayer({ options, tracks = [], onReady, onError, on
       video.removeEventListener('playing', handlePlaybackResumed);
       video.removeEventListener('canplay', handlePlaybackResumed);
       connection?.removeEventListener?.('change', handleConnectionChange);
+      parallelLoader?.destroy();
       if (playerRef.current) { playerRef.current.destroy(); playerRef.current = null; }
       if (hlsRef.current)    { hlsRef.current.destroy();    hlsRef.current    = null; }
       setPlyrContainer(null);

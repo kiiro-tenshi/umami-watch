@@ -89,7 +89,8 @@ Why GogoAnime:
 - No CAPTCHA, no token decryption, freely scrapable server-side.
 - The Worker resolves each provider's signed HLS manifest at the edge, rewrites every child manifest and segment URL through itself, and streams segment bytes without first buffering the complete segment. The player automatically rotates through verified sources on fatal errors, startup timeouts, or prolonged stalls.
 - Direct fallback manifests and subtitle tracks are also rewritten through the Worker; Cloud Run only handles small JSON/HTML metadata responses.
-- HLS buffering adapts to the browser's reported connection: 30–60 seconds on constrained/mobile networks, 60–120 seconds by default, and 90–180 seconds on fast connections. The profile updates when the network changes.
+- Recorded HLS video keeps downloading ahead toward the end of the episode while playback starts immediately. The buffer target uses the full playlist duration; browsers may impose a smaller media-buffer limit. Played segments are released according to the device's back-buffer profile. Live and unknown-duration streams retain bounded buffering. Network and quality changes preserve any buffer reduction HLS.js makes after a browser quota error.
+- Whole-segment recorded HLS playback prefetches the next two chunks alongside the current request. Playback reuses in-flight or completed downloads, retaining their transfer timings for adaptive quality. The queue cancels obsolete chunks after seeks or quality changes, keeps at most two upcoming segments, and falls back to normal loading if prefetch fails. Live, partial, and byte-range segments use normal loading.
 
 ### 2. <img src="cloudflare-worker/CF%20Logo.webp" height="20" alt="Cloudflare" /> Worker Proxy (Zero Cloud Run Egress for Video)
 
