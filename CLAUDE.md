@@ -13,7 +13,7 @@ UmamiStream is a private, invite-only streaming portal for anime, movies, and TV
 ## 2. Tech Stack
 
 ### Runtime & Language
-- **Node.js 24.22.3** (required by CI; both frontend build and backend server)
+- **Node.js 24.24.0** (required by CI; both frontend build and backend server)
 - **JavaScript (ESM)** throughout — `"type": "module"` in all `package.json` files
 - **Python 3.12** for pure-logic test suite in `tests/`
 
@@ -410,7 +410,7 @@ docker compose -f docker-compose.dev.yml up --build
 
 ### Option B: Manual (without Docker)
 
-**Prerequisites:** Node.js 24.22.3, Java (for Firebase emulator), Firebase CLI
+**Prerequisites:** Node.js 24.24.0, Java (for Firebase emulator), Firebase CLI
 
 ```bash
 # Terminal 1: Firebase emulator

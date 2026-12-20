@@ -1,4 +1,4 @@
-FROM node:24.22.3-alpine AS frontend-builder
+FROM node:24.24.0-alpine AS frontend-builder
 RUN apk upgrade --no-cache && npm install --global npm@12.2.3
 WORKDIR /app/frontend
 COPY frontend/package*.json ./
@@ -34,7 +34,7 @@ ENV VITE_FIREBASE_API_KEY=$VITE_FIREBASE_API_KEY \
 
 RUN npm run build
 
-FROM node:24.22.3-alpine AS production
+FROM node:24.24.0-alpine AS production
 RUN apk upgrade --no-cache && npm install --global npm@12.2.3
 WORKDIR /app/server
 COPY server/package*.json ./
