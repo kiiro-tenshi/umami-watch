@@ -11,11 +11,11 @@ const mocks = vi.hoisted(() => ({
   durationAtReady: 1000,
   streamError: null,
   streamRetry: null,
+  resolveAnimeStream: vi.fn(),
   getDoc: vi.fn(),
   setDoc: vi.fn(async () => {}),
 }));
 vi.mock('../hooks/useAuth', () => ({ useAuth: () => ({ user: mocks.user }) }));
-vi.mock('../components/ChatPanel', () => ({ default: () => null }));
 vi.mock('../hooks/useSocket', () => ({ useSocket: () => mocks.socket }));
 vi.mock('../hooks/useWatchedEps', () => ({ useWatchedEps: () => ({ watchedEps: new Set(), updateWatched: () => {} }) }));
 vi.mock('../firebase', () => ({ db: {}, auth: { currentUser: { getIdToken: async () => 'token' } } }));
@@ -33,6 +33,11 @@ vi.mock('../api/movieStreams', () => ({
     return { source, sources: [source], cancel: () => {} };
   },
 }));
+vi.mock('../api/kitsu', () => ({
+  getAnimeKitsuInfo: async () => ({ title: { english: 'Anime' } }),
+  getKitsuEpisodes: async () => [1, 2].map(number => ({ id: number, number, title: `Episode ${number}` })),
+}));
+vi.mock('../api/animeStreams', () => ({ resolveAnimeStream: mocks.resolveAnimeStream }));
 vi.mock('../components/VideoPlayer', async () => {
   const { useEffect } = await import('react');
   return { default: ({ onReady, onError, onRetry, options }) => {
@@ -144,9 +149,46 @@ describe('watch-page playback features', () => {
     expect(replacement.play).not.toHaveBeenCalled();
   });
 
+  it('keeps chat usable while a host switches anime episodes', async () => {
+    const user = userEvent.setup();
+    mocks.socket.connected = true;
+    vi.stubGlobal('fetch', vi.fn(async url => ({
+      ok: true,
+      json: async () => url.endsWith('/messages') ? [] : { members: ['viewer'], hostId: 'viewer', name: 'Anime Party' },
+    })));
+    const animeStream = episode => {
+      const source = { url: `https://example.test/anime/${episode}.m3u8`, type: 'hls', tracks: [] };
+      return { source, sources: [source], cancel: () => {} };
+    };
+    let resolveNextEpisode;
+    const nextEpisodeStream = new Promise(resolve => { resolveNextEpisode = resolve; });
+    mocks.resolveAnimeStream.mockResolvedValueOnce(animeStream(1)).mockReturnValueOnce(nextEpisodeStream);
+
+    open('/watch?roomId=party&type=anime&kitsuId=7&epNum=1');
+    const playerArea = (await screen.findByTestId('player')).parentElement;
+    const chat = screen.getByPlaceholderText('Type a message...');
+    await act(async () => {
+      await user.type(chat, 'Ready');
+      await user.click(screen.getByRole('link', { name: /Next Episode/ }));
+    });
+
+    expect(playerArea).toContainElement(screen.getByText('Loading...'));
+    expect(screen.getByRole('heading', { name: 'Anime Party' })).toBeVisible();
+    expect(chat).toBeVisible();
+    expect(chat).toHaveValue('Ready');
+    await act(async () => { await user.type(chat, ' for episode two{Enter}'); });
+    expect(mocks.socket.socketRef.current.emit).toHaveBeenCalledWith('chat:message', {
+      type: 'text', text: 'Ready for episode two',
+    });
+
+    await act(async () => { resolveNextEpisode(animeStream(2)); });
+    expect(playerArea).toContainElement(await screen.findByTestId('player'));
+    expect(mocks.options.sources[0].src).toBe('https://example.test/anime/2.m3u8');
+  });
+
   it('holds watch-party sync until the replacement stream has metadata', async () => {
     mocks.socket.connected = true;
-    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({
+    vi.stubGlobal('fetch', vi.fn(async url => ({ ok: true, json: async () => url.endsWith('/messages') ? [] : ({
       members: ['viewer'], hostId: 'host', contentTitle: 'Episode',
       streamUrl: 'https://example.test/first.m3u8', streamType: 'hls',
     }) })));

@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { Fragment, useState, useEffect, useRef, useCallback } from 'react';
 import { auth } from '../firebase';
 import data from '@emoji-mart/data';
 import Picker from '@emoji-mart/react';
@@ -6,10 +6,35 @@ import { getTelegramStickerPack } from '../api/telegramStickers';
 import { getUserStickerPacks } from '../utils/stickerLibrary';
 
 const GIPHY_KEY = import.meta.env.VITE_GIPHY_API_KEY;
+const CHAT_URL = /((?<![\w@./:-])(?:https?:\/\/|www\.)(?:[^\s<>"“”()]|\([^()\s<>"]*\))+)/gi;
 
 function formatTime(ms) {
   if (!ms) return '';
   return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+function linkifyMessage(text) {
+  return text?.split(CHAT_URL).map((part, index) => {
+    if (index % 2 === 0) return part;
+
+    const label = part.replace(/[.,!?;:'’]+$/, '');
+    let url;
+    try {
+      url = new URL(/^www\./i.test(label) ? `https://${label}` : label);
+    } catch {
+      return part;
+    }
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') return part;
+
+    return (
+      <Fragment key={index}>
+        <a href={url.href} target="_blank" rel="noopener noreferrer" className="underline">
+          {label}
+        </a>
+        {part.slice(label.length)}
+      </Fragment>
+    );
+  });
 }
 
 export default function ChatPanel({ roomId, socket, user }) {
@@ -80,10 +105,14 @@ export default function ChatPanel({ roomId, socket, user }) {
   }, [socket]);
 
   // ── Auto-scroll (scroll the chat container, not the page) ─────────────────
-  useEffect(() => {
+  const scrollToLatestMessage = useCallback(() => {
     const el = messagesContainerRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [messages]);
+  }, []);
+
+  useEffect(() => {
+    scrollToLatestMessage();
+  }, [messages, scrollToLatestMessage]);
 
   // ── Close emoji picker on outside click ───────────────────────────────────
   useEffect(() => {
@@ -218,7 +247,7 @@ export default function ChatPanel({ roomId, socket, user }) {
         )}
         {messages.map((m, i) => {
           if (m.system) return (
-            <div key={m.id || i} className="text-center text-xs text-muted py-0.5 italic">{m.text}</div>
+            <div key={m.id || i} className="text-center text-xs text-muted py-0.5 italic [overflow-wrap:anywhere]">{m.text}</div>
           );
           const isMe  = m.uid === user?.uid;
           const isGif = m.type === 'gif';
@@ -232,9 +261,9 @@ export default function ChatPanel({ roomId, socket, user }) {
                   alt=""
                 />
               )}
-              <div className={`flex flex-col ${isMe ? 'items-end' : 'items-start'} max-w-[80%]`}>
+              <div className={`flex flex-col ${isMe ? 'items-end' : 'items-start'} min-w-0 max-w-[80%]`}>
                 {!isMe && (
-                  <span className="text-xs text-muted mb-1 font-semibold">{m.displayName}</span>
+                  <span className="max-w-full text-xs text-muted mb-1 font-semibold [overflow-wrap:anywhere]">{m.displayName}</span>
                 )}
                 {isGif ? (
                   <img
@@ -242,6 +271,7 @@ export default function ChatPanel({ roomId, socket, user }) {
                     alt="GIF"
                     className="rounded-xl max-w-[140px] max-h-[100px] object-cover shadow-sm"
                     loading="lazy"
+                    onLoad={i === messages.length - 1 ? scrollToLatestMessage : undefined}
                   />
                 ) : isSticker ? (
                   m.stickerFormat === 'webm' ? (
@@ -260,12 +290,12 @@ export default function ChatPanel({ roomId, socket, user }) {
                     />
                   )
                 ) : (
-                  <div className={`px-3 py-2 rounded-2xl text-sm shadow-sm break-words ${
+                  <div className={`max-w-full px-3 py-2 rounded-2xl text-sm shadow-sm whitespace-pre-wrap [overflow-wrap:anywhere] ${
                     isMe
                       ? 'bg-accent-blue text-white rounded-br-none'
                       : 'bg-surface-raised border border-border text-primary rounded-tl-none'
                   }`}>
-                    {m.text}
+                    {linkifyMessage(m.text)}
                   </div>
                 )}
                 {m.createdAt && (

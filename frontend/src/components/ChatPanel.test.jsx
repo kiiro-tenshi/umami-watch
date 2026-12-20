@@ -121,6 +121,34 @@ describe('ChatPanel', () => {
     await waitFor(() => expect(screen.getByText('Hey there!')).toBeInTheDocument());
   });
 
+  it('links web URLs and preserves the surrounding chat text', async () => {
+    const text = 'See (https://example.com/wiki/Episode_(2)), then www.example.org.\nOther schemes: javascript:alert(1)';
+    mockFetch.mockResolvedValue({ ok: true, json: async () => [{ id: 'm1', uid: USER.uid, type: 'text', text }] });
+    render(<ChatPanel roomId="r1" socket={socket} user={USER} />);
+
+    const link = await screen.findByRole('link', { name: 'https://example.com/wiki/Episode_(2)' });
+    expect(link).toHaveAttribute('href', 'https://example.com/wiki/Episode_(2)');
+    expect(link.parentElement.textContent).toBe(text);
+    expect(screen.getByRole('link', { name: 'www.example.org' })).toHaveAttribute('href', 'https://www.example.org/');
+    expect(screen.getAllByRole('link')).toHaveLength(2);
+  });
+
+  it('scrolls to a GIF-only message again once the GIF takes up space', async () => {
+    render(<ChatPanel roomId="r1" socket={socket} user={USER} />);
+    const chat = screen.getByText('No messages yet. Say hi!').parentElement;
+    let scrollHeight = 350;
+    Object.defineProperty(chat, 'scrollHeight', { get: () => scrollHeight });
+
+    await act(async () => socket._trigger('chat:message', {
+      id: 'gif-1', uid: USER.uid, type: 'gif', gifUrl: 'https://media.giphy.com/media/example/giphy.gif',
+    }));
+    expect(chat.scrollTop).toBe(350);
+
+    scrollHeight = 450;
+    fireEvent.load(screen.getByAltText('GIF'));
+    expect(chat.scrollTop).toBe(450);
+  });
+
   it('displays the sender display name for messages from others', async () => {
     render(<ChatPanel roomId="r1" socket={socket} user={USER} />);
     const msg = { id: 'm2', uid: 'other-uid', displayName: 'Alice', text: 'Hello!', type: 'text' };

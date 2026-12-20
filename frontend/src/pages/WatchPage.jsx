@@ -186,8 +186,8 @@ export default function WatchPage() {
     let cancelSourceProbe = () => {};
 
     async function fetchStream() {
-      // Loading unmounts the old player. Do not broadcast its position while
-      // resolving the next movie or episode.
+      // Clear the old player before resolving the next stream so its position
+      // is no longer broadcast to the room.
       playerRef.current = null;
       resumePositionRef.current = null;
       resumePlayingRef.current = false;
@@ -234,18 +234,17 @@ export default function WatchPage() {
             import.meta.env.VITE_HLS_PROXY_URL,
           );
           cancelSourceProbe = resolved.cancel;
+          if (cancelled) { resolved.cancel(); return; }
           const firstSource = resolved.source;
           const hlsSources = resolved.sources;
           progressiveSourcesPromise = resolved.complete;
 
-          if (!cancelled) {
-            failedSourceUrlsRef.current = new Set();
-            sourceRetryCountsRef.current = new Map();
-            setStreamRetryNonce(0);
-            setSources(hlsSources);
-            setActiveSourceIdx(0);
-            setActiveTracks(firstSource.tracks);
-          }
+          failedSourceUrlsRef.current = new Set();
+          sourceRetryCountsRef.current = new Map();
+          setStreamRetryNonce(0);
+          setSources(hlsSources);
+          setActiveSourceIdx(0);
+          setActiveTracks(firstSource.tracks);
           url = firstSource.url;
           streamType = 'hls';
           subtitleTracks = firstSource.tracks;
@@ -286,6 +285,7 @@ export default function WatchPage() {
           // Host: write stream URL to room so all viewers pick it up
           if (roomId && isHost) {
             const t = await auth.currentUser.getIdToken();
+            if (cancelled) return;
             await fetch(`${import.meta.env.VITE_API_BASE_URL}/api/rooms/${roomId}`, {
               method: 'PATCH',
               headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${t}` },
@@ -787,7 +787,7 @@ export default function WatchPage() {
   };
 
 
-  if (loading) return <LoadingSpinner fullScreen />;
+  if (loading && !(roomId && roomData && isHost && type === 'anime')) return <LoadingSpinner fullScreen />;
 
   const isHls    = sources[activeSourceIdx]?.type === 'hls';
   const isDirect = sources[activeSourceIdx]?.type === 'direct';
@@ -813,7 +813,7 @@ export default function WatchPage() {
       <ReconnectOverlay reconnecting={reconnecting} />
 
       {/* Source Switcher */}
-      {sources.length > 1 && (
+      {!loading && sources.length > 1 && (
         <div className="flex items-center gap-2 px-4 py-2 bg-surface-raised border-b border-border flex-wrap">
           <span className="text-xs text-muted font-semibold uppercase tracking-wider mr-1">Stream:</span>
           {sources.map((s, i) => (
@@ -837,7 +837,11 @@ export default function WatchPage() {
 
           {/* Video — 16:9 */}
           <div className="w-full bg-black aspect-video relative rounded-none lg:rounded-xl overflow-hidden border-b border-border lg:border">
-            {error ? (
+            {loading ? (
+              <div className="absolute inset-0 flex items-center justify-center">
+                <LoadingSpinner />
+              </div>
+            ) : error ? (
               <div className="absolute inset-0 flex flex-col items-center justify-center text-red-400 font-bold p-8 text-center bg-surface gap-4">
                 <svg className="w-12 h-12 text-red-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
