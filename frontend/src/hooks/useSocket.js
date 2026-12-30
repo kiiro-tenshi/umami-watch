@@ -1,19 +1,22 @@
 import { useEffect, useRef, useState } from 'react';
 import { io } from 'socket.io-client';
 
-export function useSocket(apiBaseUrl, getToken) {
+export function useSocket(apiBaseUrl, getToken, roomId) {
   const socketRef = useRef(null);
   const [connected, setConnected] = useState(false);
   const [reconnecting, setReconnecting] = useState(false);
 
   useEffect(() => {
-    if (!getToken || !apiBaseUrl) return;
+    setConnected(false);
+    setReconnecting(false);
+    if (!getToken || !apiBaseUrl || !roomId) return;
 
+    let cancelled = false;
     let socket;
     let tokenRefreshTimer;
 
-    getToken().then((token) => {
-      if (!token) return;
+    Promise.resolve(getToken()).then((token) => {
+      if (!token || cancelled) return;
 
       socket = io(apiBaseUrl, {
         auth: { token },
@@ -32,6 +35,7 @@ export function useSocket(apiBaseUrl, getToken) {
       });
 
       socket.on('disconnect', async (reason) => {
+        if (cancelled) return;
         setConnected(false);
         // transport close = server went away (cold start/scale to zero)
         if (reason === 'transport close' || reason === 'transport error') {
@@ -63,13 +67,15 @@ export function useSocket(apiBaseUrl, getToken) {
           if (fresh) socket.auth = { token: fresh };
         } catch {}
       }, 50 * 60 * 1000);
-    });
+    }, () => {});
 
     return () => {
+      cancelled = true;
       clearInterval(tokenRefreshTimer);
+      socketRef.current = null;
       socket?.disconnect();
     };
-  }, [getToken, apiBaseUrl]);
+  }, [getToken, apiBaseUrl, roomId]);
 
   return { socketRef, connected, reconnecting };
 }

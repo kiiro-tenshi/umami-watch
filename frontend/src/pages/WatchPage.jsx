@@ -74,7 +74,8 @@ export default function WatchPage() {
   const resumePlayingRef = useRef(false);
 
   const getToken = useCallback((forceRefresh = false) => auth.currentUser?.getIdToken(forceRefresh), []);
-  const { socketRef, connected, reconnecting } = useSocket(import.meta.env.VITE_API_BASE_URL, getToken);
+  const socketRoomId = roomData?.id === roomId && roomData?.members?.includes(user?.uid) ? roomId : null;
+  const { socketRef, connected, reconnecting } = useSocket(import.meta.env.VITE_API_BASE_URL, getToken, socketRoomId);
   const { watchedEps, toggleWatched, markAllWatched, markAllUnwatched, updateWatched } = useWatchedEps(
     type === 'anime' ? kitsuId : null, user, contentDetails?.title, contentDetails?.posterUrl, animeSource
   );
