@@ -39,17 +39,17 @@ RUN apk upgrade --no-cache && npm install --global npm@12.2.3
 WORKDIR /app/server
 COPY server/package*.json ./
 RUN npm ci --omit=dev
-# Node bundles OpenSSL; these shared libraries are only needed by OS tooling.
-# Keep the CA bundle explicitly before removing apk and its crypto dependencies.
+# Keep CA certificates and account files while removing build-time OS tooling.
+# The direct Node entrypoint below lets apk remove BusyBox and its shell.
 RUN apk upgrade --no-cache \
-    && apk add --no-cache ca-certificates-bundle \
-    && apk del --purge apk-tools libssl3 libcrypto3 \
-    # The runtime starts Node directly; omit npm and its bundled dependencies.
-    && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
+    && apk add --no-cache ca-certificates-bundle alpine-baselayout-data \
+    && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx \
+    && apk del --purge alpine-baselayout apk-tools libssl3 libcrypto3 busybox busybox-binsh
 COPY server/ ./
 WORKDIR /app
 COPY --from=frontend-builder /app/frontend/dist ./public
 WORKDIR /app/server
 ENV PORT=8080
 EXPOSE 8080
-CMD ["node", "index.js"]
+ENTRYPOINT ["node"]
+CMD ["index.js"]
